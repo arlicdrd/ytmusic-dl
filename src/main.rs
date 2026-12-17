@@ -222,8 +222,8 @@ fn json_get_str(s: &str, key: &str) -> Option<String> {
         let key_pos = pos + found;
         let after_key = &s[key_pos + pattern.len()..];
         let after_key = after_key.trim_start();
-        if after_key.starts_with(':') {
-            let after_colon = after_key[1..].trim_start();
+        if let Some(after_colon) = after_key.strip_prefix(':') {
+            let after_colon = after_colon.trim_start();
             if after_colon.starts_with('"') {
                 if let Ok((val, _)) = parse_json_string_at(after_colon) {
                     return Some(val);
@@ -242,8 +242,8 @@ fn json_get_num(s: &str, key: &str) -> Option<f64> {
         let key_pos = pos + found;
         let after_key = &s[key_pos + pattern.len()..];
         let after_key = after_key.trim_start();
-        if after_key.starts_with(':') {
-            let after_colon = after_key[1..].trim_start();
+        if let Some(after_colon) = after_key.strip_prefix(':') {
+            let after_colon = after_colon.trim_start();
             if let Ok((val, _)) = parse_json_number_at(after_colon) {
                 return Some(val);
             }
@@ -304,11 +304,20 @@ fn parse_json_string_at(s: &str) -> Result<(String, usize), String> {
 fn parse_json_number_at(s: &str) -> Result<(f64, usize), String> {
     let mut end = 0;
     let bytes = s.as_bytes();
-    while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'-' || bytes[end] == b'+' || bytes[end] == b'.' || bytes[end] == b'e' || bytes[end] == b'E') {
+    while end < bytes.len()
+        && (bytes[end].is_ascii_digit()
+            || bytes[end] == b'-'
+            || bytes[end] == b'+'
+            || bytes[end] == b'.'
+            || bytes[end] == b'e'
+            || bytes[end] == b'E')
+    {
         end += 1;
     }
     let num_str = &s[..end];
-    let num: f64 = num_str.parse().map_err(|_| format!("invalid number: {}", num_str))?;
+    let num: f64 = num_str
+        .parse()
+        .map_err(|_| format!("invalid number: {}", num_str))?;
     Ok((num, end))
 }
 
@@ -324,19 +333,12 @@ struct Track {
     album_artist: Option<String>,
     track_number: Option<u32>,
     track_total: Option<u32>,
-    disc_number: Option<u32>,
-    disc_total: Option<u32>,
     year: Option<i32>,
     genre: Option<String>,
     isrc: Option<String>,
     duration_secs: Option<u32>,
     cover_url: Option<String>,
     youtube_id: Option<String>,
-    spotify_id: Option<String>,
-    musicbrainz_id: Option<String>,
-    deezer_id: Option<String>,
-    confidence: f32,
-    matched_by: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -352,11 +354,9 @@ struct ProbeResult {
     title: String,
     artist: Option<String>,
     album: Option<String>,
-    track: Option<String>,
     duration_secs: Option<u32>,
     release_year: Option<i32>,
     thumbnail: Option<String>,
-    webpage_url: String,
     has_audio: bool,
 }
 
@@ -364,7 +364,6 @@ struct ProbeResult {
 struct Lyrics {
     synced: Option<String>,
     plain: Option<String>,
-    provider: String,
 }
 
 #[derive(Clone, Debug)]
@@ -379,12 +378,16 @@ struct CoverArt {
 
 fn http_get(url: &str) -> Result<String, String> {
     let output = Command::new("curl")
-        .args(&["-sS", "-L", "--max-time", "15", url])
+        .args(["-sS", "-L", "--max-time", "15", url])
         .output()
         .map_err(|e| format!("failed to run curl: {}", e))?;
 
     if !output.status.success() {
-        return Err(format!("curl failed for {}: {}", url, String::from_utf8_lossy(&output.stderr)));
+        return Err(format!(
+            "curl failed for {}: {}",
+            url,
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -392,12 +395,16 @@ fn http_get(url: &str) -> Result<String, String> {
 
 fn http_get_with_header(url: &str, header: &str) -> Result<String, String> {
     let output = Command::new("curl")
-        .args(&["-sS", "-L", "--max-time", "15", "-H", header, url])
+        .args(["-sS", "-L", "--max-time", "15", "-H", header, url])
         .output()
         .map_err(|e| format!("failed to run curl: {}", e))?;
 
     if !output.status.success() {
-        return Err(format!("curl failed for {}: {}", url, String::from_utf8_lossy(&output.stderr)));
+        return Err(format!(
+            "curl failed for {}: {}",
+            url,
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -405,12 +412,16 @@ fn http_get_with_header(url: &str, header: &str) -> Result<String, String> {
 
 fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
     let output = Command::new("curl")
-        .args(&["-sS", "-L", "--max-time", "15", url])
+        .args(["-sS", "-L", "--max-time", "15", url])
         .output()
         .map_err(|e| format!("failed to run curl: {}", e))?;
 
     if !output.status.success() {
-        return Err(format!("curl failed for {}: {}", url, String::from_utf8_lossy(&output.stderr)));
+        return Err(format!(
+            "curl failed for {}: {}",
+            url,
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
 
     Ok(output.stdout)
@@ -439,7 +450,7 @@ fn check_yt_dlp(bin: &str, extra_args: &[String]) -> Result<String, String> {
 
 fn probe_yt_dlp(bin: &str, url: &str, extra_args: &[String]) -> Result<ProbeResult, String> {
     let output = Command::new(bin)
-        .args(&[
+        .args([
             "--dump-single-json",
             "--no-playlist",
             "--skip-download",
@@ -481,7 +492,7 @@ fn probe_yt_dlp_single(bin: &str, url: &str, extra_args: &[String]) -> Result<Pr
     let print_fmt = "%(id)s|||%(title)s|||%(artist)s|||%(creator)s|||%(album)s|||%(track)s|||%(duration)s|||%(release_year)s|||%(thumbnail)s|||%(webpage_url)s|||%(acodec)s";
 
     let mut cmd = Command::new(bin);
-    cmd.args(&["--print", print_fmt, "--skip-download", url]);
+    cmd.args(["--print", print_fmt, "--skip-download", url]);
     cmd.args(extra_args);
     let output = cmd
         .output()
@@ -496,21 +507,23 @@ fn probe_yt_dlp_single(bin: &str, url: &str, extra_args: &[String]) -> Result<Pr
     let line = stdout.lines().next().unwrap_or("");
     let fields: Vec<&str> = line.split("|||").collect();
 
-    let video_id = fields.get(0).map(|s| s.to_string()).unwrap_or_else(|| {
-        url.rsplit('/').next().unwrap_or(url).to_string()
-    });
+    let video_id = fields
+        .first()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| url.rsplit('/').next().unwrap_or(url).to_string());
     let title = fields.get(1).map(|s| s.to_string()).unwrap_or_default();
     let artist = opt_field(&fields, 2).or_else(|| opt_field(&fields, 3));
     let album = opt_field(&fields, 4);
-    let track = opt_field(&fields, 5);
-    let duration_secs = fields.get(6)
+    let duration_secs = fields
+        .get(6)
         .and_then(|s| s.parse::<f64>().ok())
         .map(|d| d as u32);
-    let release_year = fields.get(7)
-        .and_then(|s| s.parse::<i32>().ok());
+    let release_year = fields.get(7).and_then(|s| s.parse::<i32>().ok());
     let thumbnail = opt_field(&fields, 8);
-    let webpage_url = fields.get(9).map(|s| s.to_string()).unwrap_or_else(|| url.to_string());
-    let acodec = fields.get(10).map(|s| s.to_string()).unwrap_or_else(|| "unknown".to_string());
+    let acodec = fields
+        .get(10)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
     let has_audio = acodec != "none" && acodec != "unknown";
 
     Ok(ProbeResult {
@@ -518,11 +531,9 @@ fn probe_yt_dlp_single(bin: &str, url: &str, extra_args: &[String]) -> Result<Pr
         title,
         artist,
         album,
-        track,
         duration_secs,
         release_year,
         thumbnail,
-        webpage_url,
         has_audio,
     })
 }
@@ -542,7 +553,9 @@ fn extract_first_entry_id(json_str: &str) -> Option<String> {
     for (i, c) in arr_content.char_indices() {
         match c {
             '{' => {
-                if depth == 0 { obj_start = Some(i); }
+                if depth == 0 {
+                    obj_start = Some(i);
+                }
                 depth += 1;
             }
             '}' => {
@@ -569,16 +582,22 @@ fn download_audio(
     extra_args: &[String],
 ) -> Result<PathBuf, String> {
     let mut cmd = Command::new(bin);
-    cmd.args(&[
-        "-f", "ba/bestaudio",
+    cmd.args([
+        "-f",
+        "ba/bestaudio",
         "--extract-audio",
-        "--audio-format", audio_format,
-        "--audio-quality", quality,
+        "--audio-format",
+        audio_format,
+        "--audio-quality",
+        quality,
         "--no-playlist",
         "--write-thumbnail",
-        "--convert-thumbnails", "jpg",
-        "--print", "after_move:filepath",
-        "-o", output_template,
+        "--convert-thumbnails",
+        "jpg",
+        "--print",
+        "after_move:filepath",
+        "-o",
+        output_template,
         url,
     ]);
     cmd.args(extra_args);
@@ -605,10 +624,12 @@ fn search_url(bin: &str, query: &str, extra_args: &[String]) -> Result<String, S
     let search_query = format!("ytsearch1:{}", query);
 
     let mut cmd = Command::new(bin);
-    cmd.args(&[
+    cmd.args([
         "--flat-playlist",
-        "--print", "%(url)s",
-        "--max-downloads", "1",
+        "--print",
+        "%(url)s",
+        "--max-downloads",
+        "1",
         "--skip-download",
         &search_query,
     ]);
@@ -637,8 +658,15 @@ fn search_url(bin: &str, query: &str, extra_args: &[String]) -> Result<String, S
 
 fn normalize(s: &str) -> String {
     let s = s.to_lowercase();
-    let s: String = s.chars()
-        .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+    let s: String = s
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c.is_whitespace() {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     s.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
@@ -647,8 +675,12 @@ fn string_similarity(a: &str, b: &str) -> f32 {
     let a = normalize(a);
     let b = normalize(b);
 
-    if a == b { return 1.0; }
-    if a.is_empty() || b.is_empty() { return 0.0; }
+    if a == b {
+        return 1.0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
 
     use std::collections::HashSet;
     let a_words: HashSet<&str> = a.split_whitespace().collect();
@@ -657,7 +689,9 @@ fn string_similarity(a: &str, b: &str) -> f32 {
     let intersection = a_words.intersection(&b_words).count();
     let union = a_words.union(&b_words).count();
 
-    if union == 0 { return 0.0; }
+    if union == 0 {
+        return 0.0;
+    }
     intersection as f32 / union as f32
 }
 
@@ -665,11 +699,17 @@ fn duration_score(a: Option<u32>, b: Option<u32>) -> f32 {
     match (a, b) {
         (Some(a), Some(b)) => {
             let diff = a.abs_diff(b) as f32;
-            if diff == 0.0 { 1.0 }
-            else if diff <= 2.0 { 0.95 }
-            else if diff <= 5.0 { 0.75 }
-            else if diff <= 10.0 { 0.5 }
-            else { 0.0 }
+            if diff == 0.0 {
+                1.0
+            } else if diff <= 2.0 {
+                0.95
+            } else if diff <= 5.0 {
+                0.75
+            } else if diff <= 10.0 {
+                0.5
+            } else {
+                0.0
+            }
         }
         (None, None) => 0.5,
         _ => 0.3,
@@ -696,12 +736,18 @@ fn score_candidate(probe: &ProbeResult, candidate: &Track) -> f32 {
 
     score += duration_score(probe.duration_secs, candidate.duration_secs) * 0.15;
 
-    if candidate.isrc.is_some() { score += 0.1; }
+    if candidate.isrc.is_some() {
+        score += 0.1;
+    }
 
     score.clamp(0.0, 1.0)
 }
 
-fn pick_best<'a>(probe: &ProbeResult, candidates: &'a [MatchCandidate], threshold: f32) -> Option<&'a MatchCandidate> {
+fn pick_best<'a>(
+    probe: &ProbeResult,
+    candidates: &'a [MatchCandidate],
+    threshold: f32,
+) -> Option<&'a MatchCandidate> {
     let mut best: Option<&'a MatchCandidate> = None;
     let mut best_score = threshold;
 
@@ -755,7 +801,9 @@ fn fetch_musicbrainz(probe: &ProbeResult) -> Result<Vec<MatchCandidate>, String>
         for (i, c) in arr_content.char_indices() {
             match c {
                 '{' => {
-                    if depth == 0 { obj_start = Some(i); }
+                    if depth == 0 {
+                        obj_start = Some(i);
+                    }
                     depth += 1;
                 }
                 '}' => {
@@ -763,8 +811,8 @@ fn fetch_musicbrainz(probe: &ProbeResult) -> Result<Vec<MatchCandidate>, String>
                     if depth == 0 {
                         if let Some(start) = obj_start {
                             let obj_str = &arr_content[start..=i];
-                            if let Some(track) = parse_mb_recording(obj_str, &probe) {
-                                let score = score_candidate(&probe, &track);
+                            if let Some(track) = parse_mb_recording(obj_str, probe) {
+                                let score = score_candidate(probe, &track);
                                 candidates.push(MatchCandidate {
                                     track,
                                     score,
@@ -785,7 +833,6 @@ fn fetch_musicbrainz(probe: &ProbeResult) -> Result<Vec<MatchCandidate>, String>
 
 fn parse_mb_recording(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
     let title = json_get_str(obj_str, "title")?;
-    let id = json_get_str(obj_str, "id");
 
     let length_ms = json_get_num(obj_str, "length");
     let duration_secs = length_ms.map(|ms| (ms / 1000.0) as u32);
@@ -797,19 +844,12 @@ fn parse_mb_recording(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
         album_artist: None,
         track_number: None,
         track_total: None,
-        disc_number: None,
-        disc_total: None,
         year: None,
         genre: None,
         isrc: None,
         duration_secs,
         cover_url: probe.thumbnail.clone(),
         youtube_id: Some(probe.video_id.clone()),
-        spotify_id: None,
-        musicbrainz_id: id,
-        deezer_id: None,
-        confidence: 0.0,
-        matched_by: Some("musicbrainz".to_string()),
     })
 }
 
@@ -847,7 +887,9 @@ fn fetch_deezer(probe: &ProbeResult) -> Result<Vec<MatchCandidate>, String> {
         for (i, c) in arr_content.char_indices() {
             match c {
                 '{' => {
-                    if depth == 0 { obj_start = Some(i); }
+                    if depth == 0 {
+                        obj_start = Some(i);
+                    }
                     depth += 1;
                 }
                 '}' => {
@@ -877,7 +919,6 @@ fn fetch_deezer(probe: &ProbeResult) -> Result<Vec<MatchCandidate>, String> {
 
 fn parse_deezer_track(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
     let title = json_get_str(obj_str, "title")?;
-    let id = json_get_str(obj_str, "id")?;
     let duration = json_get_num(obj_str, "duration").map(|d| d as u32);
     let isrc = json_get_str(obj_str, "isrc");
 
@@ -885,7 +926,8 @@ fn parse_deezer_track(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
     let album = extract_deezer_field(obj_str, "album", "title");
     let cover_url = extract_deezer_cover(obj_str);
     let release_date = json_get_str(obj_str, "release_date");
-    let year = release_date.as_deref()
+    let year = release_date
+        .as_deref()
         .and_then(|d| d.split('-').next())
         .and_then(|y| y.parse::<i32>().ok());
 
@@ -896,19 +938,12 @@ fn parse_deezer_track(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
         album_artist: None,
         track_number: None,
         track_total: None,
-        disc_number: None,
-        disc_total: None,
         year,
         genre: None,
         isrc,
         duration_secs: duration,
         cover_url,
         youtube_id: Some(probe.video_id.clone()),
-        spotify_id: None,
-        musicbrainz_id: None,
-        deezer_id: Some(id),
-        confidence: 0.0,
-        matched_by: Some("deezer".to_string()),
     })
 }
 
@@ -965,10 +1000,11 @@ fn fetch_spotify_token(
         }
     }
 
-    let mut params = Vec::new();
-    params.push(("grant_type", "client_credentials"));
-    params.push(("client_id", client_id));
-    params.push(("client_secret", client_secret));
+    let params = [
+        ("grant_type", "client_credentials"),
+        ("client_id", client_id),
+        ("client_secret", client_secret),
+    ];
 
     // Build form body manually
     let body: String = params
@@ -978,11 +1014,17 @@ fn fetch_spotify_token(
         .join("&");
 
     let output = Command::new("curl")
-        .args(&[
-            "-sS", "-L", "--max-time", "15",
-            "-X", "POST",
-            "-H", "Content-Type: application/x-www-form-urlencoded",
-            "-d", &body,
+        .args([
+            "-sS",
+            "-L",
+            "--max-time",
+            "15",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/x-www-form-urlencoded",
+            "-d",
+            &body,
             "https://accounts.spotify.com/api/token",
         ])
         .output()
@@ -994,9 +1036,8 @@ fn fetch_spotify_token(
     }
 
     let resp_str = String::from_utf8_lossy(&output.stdout);
-    let access_token = json_get_str(&resp_str, "access_token").ok_or_else(|| {
-        format!("Spotify token response missing access_token: {}", resp_str)
-    })?;
+    let access_token = json_get_str(&resp_str, "access_token")
+        .ok_or_else(|| format!("Spotify token response missing access_token: {}", resp_str))?;
     let expires_in = json_get_num(&resp_str, "expires_in").unwrap_or(3600.0) as u64;
 
     state.token = Some(access_token.clone());
@@ -1041,7 +1082,7 @@ fn fetch_spotify(
     // Check for 401 (token expired) - retry once
     if resp.contains("\"error\":") && resp.contains("401") {
         state.token = None; // invalidate cache
-        let token = fetch_spotify_token(client_id, client_secret, state)?;
+        let _token = fetch_spotify_token(client_id, client_secret, state)?;
         return fetch_spotify(probe, client_id, client_secret, state);
     }
 
@@ -1062,7 +1103,9 @@ fn fetch_spotify(
             for (i, c) in arr_content.char_indices() {
                 match c {
                     '{' => {
-                        if depth == 0 { obj_start = Some(i); }
+                        if depth == 0 {
+                            obj_start = Some(i);
+                        }
                         depth += 1;
                     }
                     '}' => {
@@ -1093,19 +1136,19 @@ fn fetch_spotify(
 
 fn parse_spotify_track(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
     let title = json_get_str(obj_str, "name")?;
-    let id = json_get_str(obj_str, "id")?;
     let duration_ms = json_get_num(obj_str, "duration_ms");
     let duration_secs = duration_ms.map(|ms| (ms / 1000.0) as u32);
     let isrc = json_get_str(obj_str, "isrc");
 
     // Artists array
     let artists = extract_spotify_artists(obj_str);
-    let primary_artist = artists.first().cloned().unwrap_or_default();
+    let _primary_artist = artists.first().cloned().unwrap_or_default();
 
     // Album object
     let album = extract_spotify_field(obj_str, "album", "name");
     let release_date = extract_spotify_field(obj_str, "album", "release_date");
-    let year = release_date.as_deref()
+    let year = release_date
+        .as_deref()
         .and_then(|d| d.split('-').next())
         .and_then(|y| y.parse::<i32>().ok());
     let cover_url = extract_spotify_cover(obj_str);
@@ -1117,19 +1160,12 @@ fn parse_spotify_track(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
         album_artist: None,
         track_number: None,
         track_total: None,
-        disc_number: None,
-        disc_total: None,
         year,
         genre: None,
         isrc,
         duration_secs,
         cover_url,
         youtube_id: Some(probe.video_id.clone()),
-        spotify_id: Some(id),
-        musicbrainz_id: None,
-        deezer_id: None,
-        confidence: 0.0,
-        matched_by: Some("spotify".to_string()),
     })
 }
 
@@ -1164,7 +1200,9 @@ fn extract_spotify_artists(obj_str: &str) -> Vec<String> {
             for (i, c) in items.char_indices() {
                 match c {
                     '{' => {
-                        if depth == 0 { obj_start = Some(i); }
+                        if depth == 0 {
+                            obj_start = Some(i);
+                        }
                         depth += 1;
                     }
                     '}' => {
@@ -1213,7 +1251,9 @@ fn extract_spotify_cover(obj_str: &str) -> Option<String> {
             for (i, c) in arr_content.char_indices() {
                 match c {
                     '{' => {
-                        if depth == 0 { obj_start = Some(i); }
+                        if depth == 0 {
+                            obj_start = Some(i);
+                        }
                         depth += 1;
                     }
                     '}' => {
@@ -1236,7 +1276,11 @@ fn extract_spotify_cover(obj_str: &str) -> Option<String> {
 // Lyrics providers
 // ---------------------------------------------------------------------------
 
-fn fetch_lrclib(artist: &str, title: &str, duration_secs: Option<u32>) -> Result<Option<Lyrics>, String> {
+fn fetch_lrclib(
+    artist: &str,
+    title: &str,
+    duration_secs: Option<u32>,
+) -> Result<Option<Lyrics>, String> {
     let mut url = format!(
         "https://lrclib.net/api/search?q={}&track_name={}",
         url_encode(artist),
@@ -1254,7 +1298,6 @@ fn fetch_lrclib(artist: &str, title: &str, duration_secs: Option<u32>) -> Result
             return Ok(Some(Lyrics {
                 synced: Some(synced.clone()),
                 plain: Some(synced),
-                provider: "lrclib".to_string(),
             }));
         }
     }
@@ -1263,7 +1306,6 @@ fn fetch_lrclib(artist: &str, title: &str, duration_secs: Option<u32>) -> Result
             return Ok(Some(Lyrics {
                 synced: None,
                 plain: Some(plain),
-                provider: "lrclib".to_string(),
             }));
         }
     }
@@ -1294,7 +1336,6 @@ fn fetch_neteyase(artist: &str, title: &str) -> Result<Option<Lyrics>, String> {
                 return Ok(Some(Lyrics {
                     synced: Some(lyric.clone()),
                     plain: Some(lyric),
-                    provider: "netease".to_string(),
                 }));
             }
         }
@@ -1314,10 +1355,7 @@ fn fetch_genius(
     };
 
     let query = format!("{} {}", artist, title);
-    let url = format!(
-        "https://api.genius.com/search?q={}",
-        url_encode(&query)
-    );
+    let url = format!("https://api.genius.com/search?q={}", url_encode(&query));
 
     let resp = http_get_with_header(&url, &format!("Authorization: Bearer {}", token))?;
 
@@ -1334,7 +1372,9 @@ fn fetch_genius(
         for (i, c) in arr_content.char_indices() {
             match c {
                 '{' => {
-                    if depth == 0 { obj_start = Some(i); }
+                    if depth == 0 {
+                        obj_start = Some(i);
+                    }
                     depth += 1;
                 }
                 '}' => {
@@ -1344,7 +1384,8 @@ fn fetch_genius(
                             let hit_obj = &arr_content[start..=i];
                             // Find result object inside hit
                             if let Some(result_obj) = extract_json_field_obj(hit_obj, "result") {
-                                let song_title = json_get_str(&result_obj, "title").unwrap_or_default();
+                                let _song_title =
+                                    json_get_str(&result_obj, "title").unwrap_or_default();
                                 let song_url = json_get_str(&result_obj, "url");
 
                                 if let Some(url) = song_url {
@@ -1355,7 +1396,6 @@ fn fetch_genius(
                                             return Ok(Some(Lyrics {
                                                 synced: None,
                                                 plain: Some(lyrics),
-                                                provider: "genius".to_string(),
                                             }));
                                         }
                                     }
@@ -1384,7 +1424,9 @@ fn extract_json_field_obj(obj_str: &str, key: &str) -> Option<String> {
         for (i, c) in after.char_indices() {
             match c {
                 '{' => {
-                    if depth == 0 { obj_start = Some(i); }
+                    if depth == 0 {
+                        obj_start = Some(i);
+                    }
                     depth += 1;
                 }
                 '}' => {
@@ -1405,13 +1447,10 @@ fn extract_json_field_obj(obj_str: &str, key: &str) -> Option<String> {
 /// Extract lyrics from Genius song page HTML
 fn extract_genius_lyrics(html: &str) -> Option<String> {
     // Genius puts lyrics in <div class="lyrics"> or similar containers
-    let patterns = [
-        "<div class=\"lyrics\">",
-        "<div class=\"Lyrics__Container",
-    ];
+    let patterns = ["<div class=\"lyrics\">", "<div class=\"Lyrics__Container"];
 
     for pattern in &patterns {
-        if let Some(re) = regex_lite(pattern) {
+        if let Some(_re) = regex_lite(pattern) {
             // Simple approach: find the div and extract text between tags
             if let Some(content) = extract_div_content(html, pattern) {
                 let text = strip_html_tags(&content);
@@ -1440,16 +1479,16 @@ fn extract_div_content(html: &str, _pattern: &str) -> Option<String> {
             let mut depth = 0i32;
             let mut end_pos = None;
             for (i, c) in after.char_indices() {
-                if c == '<' {
-                    if after[i..].starts_with("</div>") {
-                        if depth == 0 {
-                            end_pos = Some(i);
-                            break;
-                        }
-                    }
+                if c == '<' && after[i..].starts_with("</div>") && depth == 0 {
+                    end_pos = Some(i);
+                    break;
                 }
-                if c == '{' { depth += 1; }
-                if c == '}' { depth -= 1; }
+                if c == '{' {
+                    depth += 1;
+                }
+                if c == '}' {
+                    depth -= 1;
+                }
             }
             if let Some(end) = end_pos {
                 return Some(after[..end].to_string());
@@ -1508,7 +1547,12 @@ fn regex_lite(_pattern: &str) -> Option<()> {
 // Tag writing (manual ID3v2 for MP3)
 // ---------------------------------------------------------------------------
 
-fn write_id3_tags(file_path: &Path, track: &Track, cover: Option<&CoverArt>, lyrics: Option<&Lyrics>) -> Result<(), String> {
+fn write_id3_tags(
+    file_path: &Path,
+    track: &Track,
+    cover: Option<&CoverArt>,
+    lyrics: Option<&Lyrics>,
+) -> Result<(), String> {
     let mut frames = Vec::new();
 
     if !track.title.is_empty() {
@@ -1655,7 +1699,12 @@ fn encode_synchsafe(mut n: u32) -> [u8; 4] {
 }
 
 #[allow(dead_code)]
-fn write_mp4_tags(_file_path: &Path, _track: &Track, _cover: Option<&CoverArt>, _lyrics: Option<&Lyrics>) -> Result<(), String> {
+fn write_mp4_tags(
+    _file_path: &Path,
+    _track: &Track,
+    _cover: Option<&CoverArt>,
+    _lyrics: Option<&Lyrics>,
+) -> Result<(), String> {
     // MP4 atom tag writing not yet implemented
     Ok(())
 }
@@ -1673,11 +1722,17 @@ fn sanitize(s: &str) -> String {
         }
     }
     let result = result.trim_end_matches('.').trim_end().to_string();
-    if result.is_empty() { "Unknown".to_string() } else { result }
+    if result.is_empty() {
+        "Unknown".to_string()
+    } else {
+        result
+    }
 }
 
 fn render_template(template: &str, track: &Track) -> String {
-    let album_artist = track.album_artist.clone()
+    let album_artist = track
+        .album_artist
+        .clone()
         .or_else(|| track.artists.first().cloned())
         .unwrap_or_default();
     let artist = track.artists.first().cloned().unwrap_or_default();
@@ -1688,9 +1743,27 @@ fn render_template(template: &str, track: &Track) -> String {
     result = result.replace("{album}", &album);
     result = result.replace("{title}", &track.title);
     result = result.replace("{artist}", &artist);
-    result = result.replace("{track}", &track.track_number.map(|n| n.to_string()).unwrap_or_else(|| "0".to_string()));
-    result = result.replace("{track:02d}", &track.track_number.map(|n| format!("{:02}", n)).unwrap_or_else(|| "00".to_string()));
-    result = result.replace("{year}", &track.year.map(|y| y.to_string()).unwrap_or_else(|| "0000".to_string()));
+    result = result.replace(
+        "{track}",
+        &track
+            .track_number
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "0".to_string()),
+    );
+    result = result.replace(
+        "{track:02d}",
+        &track
+            .track_number
+            .map(|n| format!("{:02}", n))
+            .unwrap_or_else(|| "00".to_string()),
+    );
+    result = result.replace(
+        "{year}",
+        &track
+            .year
+            .map(|y| y.to_string())
+            .unwrap_or_else(|| "0000".to_string()),
+    );
     result
 }
 
@@ -1708,21 +1781,39 @@ fn cmd_download(args: &[String]) -> Result<(), String> {
     let mut lyrics_str = "lrclib,netease".to_string();
     let mut no_lyrics = false;
     let mut dry_run = false;
-    let mut playlist = false;
+    let mut _playlist = false;
     let mut force = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--format" => { i += 1; audio_format = &args[i]; }
-            "--quality" => { i += 1; quality = &args[i]; }
-            "--output" => { i += 1; output_dir = Some(args[i].clone()); }
-            "--template" => { i += 1; template = Some(args[i].clone()); }
-            "--providers" => { i += 1; providers_str = args[i].clone(); }
-            "--lyrics" => { i += 1; lyrics_str = args[i].clone(); }
+            "--format" => {
+                i += 1;
+                audio_format = &args[i];
+            }
+            "--quality" => {
+                i += 1;
+                quality = &args[i];
+            }
+            "--output" => {
+                i += 1;
+                output_dir = Some(args[i].clone());
+            }
+            "--template" => {
+                i += 1;
+                template = Some(args[i].clone());
+            }
+            "--providers" => {
+                i += 1;
+                providers_str = args[i].clone();
+            }
+            "--lyrics" => {
+                i += 1;
+                lyrics_str = args[i].clone();
+            }
             "--no-lyrics" => no_lyrics = true,
             "--dry-run" => dry_run = true,
-            "--playlist" => playlist = true,
+            "--playlist" => _playlist = true,
             "--force" => force = true,
             s if !s.starts_with("--") => inputs.push(s.to_string()),
             _ => return Err(format!("Unknown option: {}", args[i])),
@@ -1747,8 +1838,16 @@ fn cmd_download(args: &[String]) -> Result<(), String> {
         None => config.resolved_output_dir()?,
     };
 
-    let providers: Vec<&str> = providers_str.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-    let lyrics_providers: Vec<&str> = lyrics_str.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let providers: Vec<&str> = providers_str
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let lyrics_providers: Vec<&str> = lyrics_str
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     let tmpl = template.unwrap_or_else(|| config.template.clone());
 
@@ -1766,16 +1865,28 @@ fn cmd_download(args: &[String]) -> Result<(), String> {
         } else {
             match search_url(ytdlp_bin, input, &config.ytdlp_extra_args) {
                 Ok(u) => vec![u],
-                Err(e) => { println!("Error resolving '{}': {}", input, e); continue; }
+                Err(e) => {
+                    println!("Error resolving '{}': {}", input, e);
+                    continue;
+                }
             }
         };
 
         for url in urls {
             if let Err(e) = process_single(
-                &url, audio_format, quality, &out_dir,
-                &tmpl, &providers, &lyrics_providers, &config,
-                dry_run, force, no_lyrics,
-                &mut spotify_state, genius_token,
+                &url,
+                audio_format,
+                quality,
+                &out_dir,
+                &tmpl,
+                &providers,
+                &lyrics_providers,
+                &config,
+                dry_run,
+                force,
+                no_lyrics,
+                &mut spotify_state,
+                genius_token,
             ) {
                 println!("Error processing {}: {}", url, e);
             }
@@ -1785,6 +1896,7 @@ fn cmd_download(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_single(
     url: &str,
     audio_format: &str,
@@ -1813,17 +1925,17 @@ fn process_single(
 
     let mut all_candidates: Vec<MatchCandidate> = Vec::new();
 
-    if providers.iter().any(|p| *p == "musicbrainz") {
+    if providers.contains(&"musicbrainz") {
         if let Ok(cands) = fetch_musicbrainz(&probe) {
             all_candidates.extend(cands);
         }
     }
-    if providers.iter().any(|p| *p == "deezer") {
+    if providers.contains(&"deezer") {
         if let Ok(cands) = fetch_deezer(&probe) {
             all_candidates.extend(cands);
         }
     }
-    if providers.iter().any(|p| *p == "spotify") {
+    if providers.contains(&"spotify") {
         if let Ok(cands) = fetch_spotify(
             &probe,
             &config.spotify_client_id,
@@ -1836,24 +1948,21 @@ fn process_single(
 
     let fallback_track = Track {
         title: probe.title.clone(),
-        artists: probe.artist.as_ref().map(|a| vec![a.clone()]).unwrap_or_default(),
+        artists: probe
+            .artist
+            .as_ref()
+            .map(|a| vec![a.clone()])
+            .unwrap_or_default(),
         album: probe.album.clone(),
         album_artist: probe.artist.clone(),
         track_number: None,
         track_total: None,
-        disc_number: None,
-        disc_total: None,
         year: probe.release_year,
         genre: None,
         isrc: None,
         duration_secs: probe.duration_secs,
         cover_url: probe.thumbnail.clone(),
         youtube_id: Some(probe.video_id.clone()),
-        spotify_id: None,
-        musicbrainz_id: None,
-        deezer_id: None,
-        confidence: 0.5,
-        matched_by: Some("youtube".to_string()),
     };
     all_candidates.push(MatchCandidate {
         track: fallback_track,
@@ -1866,7 +1975,10 @@ fn process_single(
 
     let track = match best {
         Some(bc) => {
-            println!("Matched '{}' via {} (score={:.2})", bc.track.title, bc.provider, bc.score);
+            println!(
+                "Matched '{}' via {} (score={:.2})",
+                bc.track.title, bc.provider, bc.score
+            );
             bc.track.clone()
         }
         None => {
@@ -1882,7 +1994,7 @@ fn process_single(
         println!("Artist: {}", track.artists.join(", "));
         println!("Album: {:?}", track.album);
         let rendered = render_template(template, &track);
-        let safe: Vec<String> = rendered.split('/').map(|p| sanitize(p)).collect();
+        let safe: Vec<String> = rendered.split('/').map(sanitize).collect();
         let mut path = out_dir.to_path_buf();
         for part in &safe {
             path.push(part);
@@ -1930,7 +2042,9 @@ fn process_single(
         for lp in lyrics_providers {
             match *lp {
                 "lrclib" => {
-                    if let Ok(Some(l)) = fetch_lrclib(&track.artists.join(", "), &track.title, track.duration_secs) {
+                    if let Ok(Some(l)) =
+                        fetch_lrclib(&track.artists.join(", "), &track.title, track.duration_secs)
+                    {
                         result = Some(l);
                         break;
                     }
@@ -1943,11 +2057,9 @@ fn process_single(
                 }
                 "genius" => {
                     if let Some(token) = genius_token {
-                        if let Ok(Some(l)) = fetch_genius(
-                            &track.artists.join(", "),
-                            &track.title,
-                            Some(token),
-                        ) {
+                        if let Ok(Some(l)) =
+                            fetch_genius(&track.artists.join(", "), &track.title, Some(token))
+                        {
                             result = Some(l);
                             break;
                         }
@@ -1982,7 +2094,7 @@ fn process_single(
 
     // Move to final location
     let rendered = render_template(template, &track);
-    let safe: Vec<String> = rendered.split('/').map(|p| sanitize(p)).collect();
+    let safe: Vec<String> = rendered.split('/').map(sanitize).collect();
     let mut final_path = out_dir.to_path_buf();
     for part in &safe {
         final_path.push(part);
@@ -1990,7 +2102,11 @@ fn process_single(
     final_path = final_path.with_extension(audio_format);
 
     if !force && final_path.exists() {
-        let stem = final_path.file_stem().unwrap().to_string_lossy().to_string();
+        let stem = final_path
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         let parent = final_path.parent().unwrap().to_path_buf();
         let mut counter = 2;
         loop {
@@ -2018,7 +2134,12 @@ fn process_single(
         fs::rename(&lrc_temp, &lrc_final).ok();
     }
 
-    println!("Saved: {:?} ({} - {})", final_path, track.artists.join(", "), track.title);
+    println!(
+        "Saved: {:?} ({} - {})",
+        final_path,
+        track.artists.join(", "),
+        track.title
+    );
 
     Ok(())
 }
@@ -2064,24 +2185,21 @@ fn cmd_search(query: &str) -> Result<(), String> {
     let fallback = MatchCandidate {
         track: Track {
             title: probe.title.clone(),
-            artists: probe.artist.as_ref().map(|a| vec![a.clone()]).unwrap_or_default(),
+            artists: probe
+                .artist
+                .as_ref()
+                .map(|a| vec![a.clone()])
+                .unwrap_or_default(),
             album: probe.album.clone(),
             album_artist: probe.artist.clone(),
             track_number: None,
             track_total: None,
-            disc_number: None,
-            disc_total: None,
             year: probe.release_year,
             genre: None,
             isrc: None,
             duration_secs: probe.duration_secs,
             cover_url: probe.thumbnail.clone(),
             youtube_id: Some(probe.video_id.clone()),
-            spotify_id: None,
-            musicbrainz_id: None,
-            deezer_id: None,
-            confidence: 0.5,
-            matched_by: Some("youtube".to_string()),
         },
         score: 0.5,
         provider: "youtube".to_string(),
@@ -2093,7 +2211,10 @@ fn cmd_search(query: &str) -> Result<(), String> {
 
     match best {
         Some(bc) => {
-            println!("\n--- Best Match (score={:.2}, provider={}) ---", bc.score, bc.provider);
+            println!(
+                "\n--- Best Match (score={:.2}, provider={}) ---",
+                bc.score, bc.provider
+            );
             println!("Title: {}", bc.track.title);
             println!("Artist: {}", bc.track.artists.join(", "));
             println!("Album: {:?}", bc.track.album);
@@ -2121,8 +2242,18 @@ fn cmd_config(args: &[String]) -> Result<(), String> {
     println!("lyrics_providers = \"{}\"", config.lyrics_providers);
     println!("confidence_threshold = {}", config.confidence_threshold);
     println!("spotify_client_id = \"{}\"", config.spotify_client_id);
-    println!("spotify_client_secret = \"{}\"", config.spotify_client_secret);
-    println!("genius_token = \"{}\"", if config.genius_token.is_empty() { "(not set)" } else { "(set)" });
+    println!(
+        "spotify_client_secret = \"{}\"",
+        config.spotify_client_secret
+    );
+    println!(
+        "genius_token = \"{}\"",
+        if config.genius_token.is_empty() {
+            "(not set)"
+        } else {
+            "(set)"
+        }
+    );
     Ok(())
 }
 
