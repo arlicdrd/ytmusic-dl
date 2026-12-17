@@ -70,15 +70,76 @@ jobs:
           tar -czf "ytmusic-dl-${{ matrix.target }}.tar.gz" -C "$DIST_DIR" .
           echo "dist_file=ytmusic-dl-${{ matrix.target }}.tar.gz" >> $GITHUB_OUTPUT
 
-      - name: Upload build artifact
+      - name: Upload tarball artifact
         uses: actions/upload-artifact@v4
         with:
           name: ytmusic-dl-${{ matrix.target }}
           path: ytmusic-dl-${{ matrix.target }}.tar.gz
 
+      - name: Upload raw binary for AppImage (x86_64 only)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytmusic-dl-binary-x86_64
+          path: target/x86_64-unknown-linux-musl/release/ytmusic-dl
+
+  appimage:
+    name: Build AppImage (x86_64)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download raw binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ytmusic-dl-binary-x86_64
+          path: appimage
+
+      - name: Download appimagetool
+        run: |
+          curl -sSL https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -o appimagetool.AppImage
+          chmod +x appimagetool.AppImage
+
+      - name: Build AppDir
+        run: |
+          APPDIR=ytmusic-dl.AppDir
+          mkdir -p "$APPDIR/usr/bin"
+          mkdir -p "$APPDIR/usr/share/applications"
+          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+
+          # Copy binary
+          cp appimage/ytmusic-dl "$APPDIR/usr/bin/ytmusic-dl"
+          chmod +x "$APPDIR/usr/bin/ytmusic-dl"
+
+          # Copy AppRun
+          cp packaging/linux/AppRun "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+
+          # Copy desktop file
+          cp packaging/linux/ytmusic-dl.desktop "$APPDIR/usr/share/applications/ytmusic-dl.desktop"
+          cp packaging/linux/ytmusic-dl.desktop "$APPDIR/ytmusic-dl.desktop"
+
+          # Create a simple placeholder icon (minimal valid PNG, red square)
+          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x01\x00\x00\x00\x01\x00\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\tpHYs\x00\x00\x0b\x13\x00\x00\x0b\x13\x01\x00\x00\x00\x00\x00\x00\x00IDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\xfe\x03\xfe\xdc\xccY\xe7\x00\x00\x00\x00IEND\xaeB`\x82' > "$APPDIR/usr/share/icons/hicolor/256x256/apps/ytmusic-dl.png"
+          cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/ytmusic-dl.png" "$APPDIR/ytmusic-dl.png"
+
+      - name: Build AppImage
+        run: |
+          ./appimagetool.AppImage ytmusic-dl.AppDir ytmusic-dl-x86_64.AppImage
+          chmod +x ytmusic-dl-x86_64.AppImage
+          ls -la ytmusic-dl-x86_64.AppImage
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytmusic-dl-appimage-x86_64
+          path: ytmusic-dl-x86_64.AppImage
+
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build, appimage]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -91,12 +152,12 @@ jobs:
           merge-multiple: true
 
       - name: List dist files
-        run: ls -la dist/
+        run: ls -laR dist/
 
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum *.tar.gz *.AppImage > SHA256SUMS 2>/dev/null || sha256sum *.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create GitHub Release
@@ -104,6 +165,7 @@ jobs:
         with:
           files: |
             dist/*.tar.gz
+            dist/*.AppImage
             dist/SHA256SUMS
           tag_name: ${{ github.ref }}
           generate_release_notes: true

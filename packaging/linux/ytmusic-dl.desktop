@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=ytmusic-dl
+GenericName=YouTube Music Downloader
+Comment=Download audio from YouTube Music with metadata and lyrics
+Exec=ytmusic-dl %U
+Icon=ytmusic-dl
+Terminal=true
+Type=Application
+Categories=AudioVideo;Audio;Network;
+Keywords=youtube;music;download;audio;yt-dlp;
+MimeType=x-scheme-handler/https;
