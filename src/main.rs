@@ -91,6 +91,7 @@ struct Config {
     lyrics_providers: String,
     spotify_client_id: String,
     spotify_client_secret: String,
+    genius_token: String,
     confidence_threshold: f32,
 }
 
@@ -110,9 +111,10 @@ impl Config {
             format: "m4a".to_string(),
             quality: "best".to_string(),
             metadata_providers: "musicbrainz,deezer,spotify".to_string(),
-            lyrics_providers: "lrclib,netease".to_string(),
+            lyrics_providers: "lrclib,netease,genius".to_string(),
             spotify_client_id: String::new(),
             spotify_client_secret: String::new(),
+            genius_token: String::new(),
             confidence_threshold: 0.85,
         };
 
@@ -140,6 +142,9 @@ impl Config {
         }
         if let Ok(v) = env::var("YTMDL_YTDLP_EXTRA_ARGS") {
             cfg.ytdlp_extra_args = shell_split(&v);
+        }
+        if let Ok(v) = env::var("YTMDL_GENIUS_TOKEN") {
+            cfg.genius_token = v;
         }
 
         Ok(cfg)
@@ -177,6 +182,7 @@ fn parse_simple_toml(contents: &str, cfg: &mut Config) {
                 "ytdlp_bin" => cfg.ytdlp_bin = val.to_string(),
                 "ffmpeg_bin" => cfg.ffmpeg_bin = val.to_string(),
                 "ytdlp_extra_args" => cfg.ytdlp_extra_args = shell_split(val),
+                "genius_token" => cfg.genius_token = val.to_string(),
                 _ => {}
             }
         }
@@ -374,6 +380,19 @@ struct CoverArt {
 fn http_get(url: &str) -> Result<String, String> {
     let output = Command::new("curl")
         .args(&["-sS", "-L", "--max-time", "15", url])
+        .output()
+        .map_err(|e| format!("failed to run curl: {}", e))?;
+
+    if !output.status.success() {
+        return Err(format!("curl failed for {}: {}", url, String::from_utf8_lossy(&output.stderr)));
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn http_get_with_header(url: &str, header: &str) -> Result<String, String> {
+    let output = Command::new("curl")
+        .args(&["-sS", "-L", "--max-time", "15", "-H", header, url])
         .output()
         .map_err(|e| format!("failed to run curl: {}", e))?;
 
@@ -914,6 +933,306 @@ fn extract_deezer_cover(obj_str: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Spotify metadata provider (requires client_id + client_secret)
+// ---------------------------------------------------------------------------
+
+// Simple wrapper since we can't have borrowed fields easily
+#[derive(Clone, Default)]
+struct SpotifyState {
+    token: Option<String>,
+    token_time: Option<std::time::Instant>,
+    token_ttl: u64,
+}
+
+impl SpotifyState {
+    fn token_valid(&self) -> bool {
+        match (&self.token_time, self.token_ttl) {
+            (Some(t), ttl) if ttl > 0 => t.elapsed().as_secs() < ttl.saturating_sub(60),
+            _ => false,
+        }
+    }
+}
+
+fn fetch_spotify_token(
+    client_id: &str,
+    client_secret: &str,
+    state: &mut SpotifyState,
+) -> Result<String, String> {
+    // Return cached token if still valid
+    if state.token_valid() {
+        if let Some(t) = &state.token {
+            return Ok(t.clone());
+        }
+    }
+
+    let mut params = Vec::new();
+    params.push(("grant_type", "client_credentials"));
+    params.push(("client_id", client_id));
+    params.push(("client_secret", client_secret));
+
+    // Build form body manually
+    let body: String = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", url_encode(k), url_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+
+    let output = Command::new("curl")
+        .args(&[
+            "-sS", "-L", "--max-time", "15",
+            "-X", "POST",
+            "-H", "Content-Type: application/x-www-form-urlencoded",
+            "-d", &body,
+            "https://accounts.spotify.com/api/token",
+        ])
+        .output()
+        .map_err(|e| format!("failed to run curl: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Spotify token request failed: {}", stderr));
+    }
+
+    let resp_str = String::from_utf8_lossy(&output.stdout);
+    let access_token = json_get_str(&resp_str, "access_token").ok_or_else(|| {
+        format!("Spotify token response missing access_token: {}", resp_str)
+    })?;
+    let expires_in = json_get_num(&resp_str, "expires_in").unwrap_or(3600.0) as u64;
+
+    state.token = Some(access_token.clone());
+    state.token_time = Some(std::time::Instant::now());
+    state.token_ttl = expires_in;
+
+    Ok(access_token)
+}
+
+fn fetch_spotify(
+    probe: &ProbeResult,
+    client_id: &str,
+    client_secret: &str,
+    state: &mut SpotifyState,
+) -> Result<Vec<MatchCandidate>, String> {
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let artist = probe.artist.as_deref().unwrap_or("");
+    let title = &probe.title;
+
+    if title.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let token = fetch_spotify_token(client_id, client_secret, state)?;
+
+    let query = if !artist.is_empty() {
+        format!(r#"artist:"{}" track:"{}"#, artist, title)
+    } else {
+        title.clone()
+    };
+
+    let url = format!(
+        "https://api.spotify.com/v1/search?q={}&type=track&limit=10&market=from_token",
+        url_encode(&query)
+    );
+
+    let resp = http_get_with_header(&url, &format!("Authorization: Bearer {}", token))?;
+
+    // Check for 401 (token expired) - retry once
+    if resp.contains("\"error\":") && resp.contains("401") {
+        state.token = None; // invalidate cache
+        let token = fetch_spotify_token(client_id, client_secret, state)?;
+        return fetch_spotify(probe, client_id, client_secret, state);
+    }
+
+    let mut candidates = Vec::new();
+
+    // Find "tracks" -> "items" array
+    let tracks_marker = "\"tracks\":{";
+    if let Some(pos) = resp.find(tracks_marker) {
+        let after = &resp[pos + tracks_marker.len()..];
+        let items_marker = "\"items\":";
+        if let Some(items_pos) = after.find(items_marker) {
+            let after_items = &after[items_pos + items_marker.len()..];
+            let arr_start = after_items.find('[').unwrap_or(0);
+            let arr_content = &after_items[arr_start..];
+
+            let mut depth = 0i32;
+            let mut obj_start: Option<usize> = None;
+            for (i, c) in arr_content.char_indices() {
+                match c {
+                    '{' => {
+                        if depth == 0 { obj_start = Some(i); }
+                        depth += 1;
+                    }
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            if let Some(start) = obj_start {
+                                let obj_str = &arr_content[start..=i];
+                                if let Some(track) = parse_spotify_track(obj_str, probe) {
+                                    let score = score_candidate(probe, &track);
+                                    candidates.push(MatchCandidate {
+                                        track,
+                                        score,
+                                        provider: "spotify".to_string(),
+                                    });
+                                }
+                                obj_start = None;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(candidates)
+}
+
+fn parse_spotify_track(obj_str: &str, probe: &ProbeResult) -> Option<Track> {
+    let title = json_get_str(obj_str, "name")?;
+    let id = json_get_str(obj_str, "id")?;
+    let duration_ms = json_get_num(obj_str, "duration_ms");
+    let duration_secs = duration_ms.map(|ms| (ms / 1000.0) as u32);
+    let isrc = json_get_str(obj_str, "isrc");
+
+    // Artists array
+    let artists = extract_spotify_artists(obj_str);
+    let primary_artist = artists.first().cloned().unwrap_or_default();
+
+    // Album object
+    let album = extract_spotify_field(obj_str, "album", "name");
+    let release_date = extract_spotify_field(obj_str, "album", "release_date");
+    let year = release_date.as_deref()
+        .and_then(|d| d.split('-').next())
+        .and_then(|y| y.parse::<i32>().ok());
+    let cover_url = extract_spotify_cover(obj_str);
+
+    Some(Track {
+        title,
+        artists,
+        album,
+        album_artist: None,
+        track_number: None,
+        track_total: None,
+        disc_number: None,
+        disc_total: None,
+        year,
+        genre: None,
+        isrc,
+        duration_secs,
+        cover_url,
+        youtube_id: Some(probe.video_id.clone()),
+        spotify_id: Some(id),
+        musicbrainz_id: None,
+        deezer_id: None,
+        confidence: 0.0,
+        matched_by: Some("spotify".to_string()),
+    })
+}
+
+fn extract_spotify_artists(obj_str: &str) -> Vec<String> {
+    let mut artists = Vec::new();
+    let marker = "\"artists\":[";
+    let mut pos = 0;
+    while let Some(found) = obj_str[pos..].find(marker) {
+        let arr_start = pos + found + marker.len();
+        let arr_content = &obj_str[arr_start..];
+        // Find closing ]
+        let mut depth = 0i32;
+        let mut arr_end = None;
+        for (i, c) in arr_content.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        arr_end = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(end) = arr_end {
+            let items = &arr_content[..end];
+            // Extract each artist object's name
+            let mut depth = 0i32;
+            let mut obj_start: Option<usize> = None;
+            for (i, c) in items.char_indices() {
+                match c {
+                    '{' => {
+                        if depth == 0 { obj_start = Some(i); }
+                        depth += 1;
+                    }
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            if let Some(start) = obj_start {
+                                if let Some(name) = json_get_str(&items[start..=i], "name") {
+                                    artists.push(name);
+                                }
+                                obj_start = None;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        pos = arr_start;
+    }
+    artists
+}
+
+fn extract_spotify_field(obj_str: &str, obj_key: &str, field_key: &str) -> Option<String> {
+    let marker = format!("\"{}\":{{", obj_key);
+    if let Some(pos) = obj_str.find(&marker) {
+        let after = &obj_str[pos + marker.len()..];
+        json_get_str(after, field_key)
+    } else {
+        None
+    }
+}
+
+fn extract_spotify_cover(obj_str: &str) -> Option<String> {
+    // Find album.images[0].url
+    let album_marker = "\"album\":{";
+    if let Some(pos) = obj_str.find(album_marker) {
+        let after = &obj_str[pos + album_marker.len()..];
+        let images_marker = "\"images\":[";
+        if let Some(images_pos) = after.find(images_marker) {
+            let after_images = &after[images_pos + images_marker.len()..];
+            let arr_start = after_images.find('[').unwrap_or(0);
+            let arr_content = &after_images[arr_start..];
+            // Find first object
+            let mut depth = 0i32;
+            let mut obj_start: Option<usize> = None;
+            for (i, c) in arr_content.char_indices() {
+                match c {
+                    '{' => {
+                        if depth == 0 { obj_start = Some(i); }
+                        depth += 1;
+                    }
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            if let Some(start) = obj_start {
+                                return json_get_str(&arr_content[start..=i], "url");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
 // Lyrics providers
 // ---------------------------------------------------------------------------
 
@@ -982,6 +1301,207 @@ fn fetch_neteyase(artist: &str, title: &str) -> Result<Option<Lyrics>, String> {
     }
 
     Ok(None)
+}
+
+fn fetch_genius(
+    artist: &str,
+    title: &str,
+    access_token: Option<&String>,
+) -> Result<Option<Lyrics>, String> {
+    let token = match access_token {
+        Some(t) if !t.is_empty() => t.as_str(),
+        _ => return Ok(None), // Genius requires a token
+    };
+
+    let query = format!("{} {}", artist, title);
+    let url = format!(
+        "https://api.genius.com/search?q={}",
+        url_encode(&query)
+    );
+
+    let resp = http_get_with_header(&url, &format!("Authorization: Bearer {}", token))?;
+
+    // Find first hit -> result
+    let hits_marker = "\"hits\":[";
+    if let Some(pos) = resp.find(hits_marker) {
+        let after = &resp[pos + hits_marker.len()..];
+        let arr_start = after.find('[').unwrap_or(0);
+        let arr_content = &after[arr_start..];
+
+        // Find first { }
+        let mut depth = 0i32;
+        let mut obj_start: Option<usize> = None;
+        for (i, c) in arr_content.char_indices() {
+            match c {
+                '{' => {
+                    if depth == 0 { obj_start = Some(i); }
+                    depth += 1;
+                }
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(start) = obj_start {
+                            let hit_obj = &arr_content[start..=i];
+                            // Find result object inside hit
+                            if let Some(result_obj) = extract_json_field_obj(hit_obj, "result") {
+                                let song_title = json_get_str(&result_obj, "title").unwrap_or_default();
+                                let song_url = json_get_str(&result_obj, "url");
+
+                                if let Some(url) = song_url {
+                                    // Fetch the song page HTML to extract lyrics
+                                    let html = http_get(&url)?;
+                                    if let Some(lyrics) = extract_genius_lyrics(&html) {
+                                        if !lyrics.trim().is_empty() {
+                                            return Ok(Some(Lyrics {
+                                                synced: None,
+                                                plain: Some(lyrics),
+                                                provider: "genius".to_string(),
+                                            }));
+                                        }
+                                    }
+                                }
+                                break; // Only try first hit
+                            }
+                            obj_start = None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Extract a nested JSON object field as a raw string (for navigating hit->result)
+fn extract_json_field_obj(obj_str: &str, key: &str) -> Option<String> {
+    let marker = format!("\"{}\":{{", key);
+    if let Some(pos) = obj_str.find(&marker) {
+        let after = &obj_str[pos + marker.len()..];
+        let mut depth = 0i32;
+        let mut obj_start: Option<usize> = None;
+        for (i, c) in after.char_indices() {
+            match c {
+                '{' => {
+                    if depth == 0 { obj_start = Some(i); }
+                    depth += 1;
+                }
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(start) = obj_start {
+                            return Some(after[start..=i].to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Extract lyrics from Genius song page HTML
+fn extract_genius_lyrics(html: &str) -> Option<String> {
+    // Genius puts lyrics in <div class="lyrics"> or similar containers
+    let patterns = [
+        "<div class=\"lyrics\">",
+        "<div class=\"Lyrics__Container",
+    ];
+
+    for pattern in &patterns {
+        if let Some(re) = regex_lite(pattern) {
+            // Simple approach: find the div and extract text between tags
+            if let Some(content) = extract_div_content(html, pattern) {
+                let text = strip_html_tags(&content);
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Simple regex-like finder for div content (no regex crate dependency)
+fn extract_div_content(html: &str, _pattern: &str) -> Option<String> {
+    // Look for <div class="lyrics"> or similar
+    let start_markers = [
+        r#"<div class="lyrics">"#,
+        r#"<div class="Lyrics__Container"#,
+    ];
+
+    for start_marker in &start_markers {
+        if let Some(pos) = html.find(start_marker) {
+            let after = &html[pos + start_marker.len()..];
+            // Find matching closing </div>
+            let mut depth = 0i32;
+            let mut end_pos = None;
+            for (i, c) in after.char_indices() {
+                if c == '<' {
+                    if after[i..].starts_with("</div>") {
+                        if depth == 0 {
+                            end_pos = Some(i);
+                            break;
+                        }
+                    }
+                }
+                if c == '{' { depth += 1; }
+                if c == '}' { depth -= 1; }
+            }
+            if let Some(end) = end_pos {
+                return Some(after[..end].to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Strip HTML tags from a string
+fn strip_html_tags(html: &str) -> String {
+    let mut result = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => result.push(c),
+            _ => {}
+        }
+    }
+    // Decode common entities
+    let result = result
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&#x27;", "'")
+        .replace("&#x2F;", "/");
+    // Collapse multiple newlines
+    let result = result.replace("\r\n", "\n").replace("\r", "\n");
+    let mut collapsed = String::new();
+    let mut prev_newline = false;
+    for c in result.chars() {
+        if c == '\n' {
+            if !prev_newline {
+                collapsed.push(c);
+            }
+            prev_newline = true;
+        } else {
+            collapsed.push(c);
+            prev_newline = false;
+        }
+    }
+    collapsed.trim().to_string()
+}
+
+/// Placeholder for regex without the regex crate (returns None to keep it simple)
+fn regex_lite(_pattern: &str) -> Option<()> {
+    Some(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1232,6 +1752,14 @@ fn cmd_download(args: &[String]) -> Result<(), String> {
 
     let tmpl = template.unwrap_or_else(|| config.template.clone());
 
+    // Mutable Spotify token state (shared across all downloads)
+    let mut spotify_state = SpotifyState::default();
+    let genius_token = if config.genius_token.is_empty() {
+        None
+    } else {
+        Some(&config.genius_token)
+    };
+
     for input in &inputs {
         let urls = if input.starts_with("http") {
             vec![input.clone()]
@@ -1247,6 +1775,7 @@ fn cmd_download(args: &[String]) -> Result<(), String> {
                 &url, audio_format, quality, &out_dir,
                 &tmpl, &providers, &lyrics_providers, &config,
                 dry_run, force, no_lyrics,
+                &mut spotify_state, genius_token,
             ) {
                 println!("Error processing {}: {}", url, e);
             }
@@ -1268,6 +1797,8 @@ fn process_single(
     dry_run: bool,
     force: bool,
     no_lyrics: bool,
+    spotify_state: &mut SpotifyState,
+    genius_token: Option<&String>,
 ) -> Result<(), String> {
     println!("Processing: {}", url);
 
@@ -1289,6 +1820,16 @@ fn process_single(
     }
     if providers.iter().any(|p| *p == "deezer") {
         if let Ok(cands) = fetch_deezer(&probe) {
+            all_candidates.extend(cands);
+        }
+    }
+    if providers.iter().any(|p| *p == "spotify") {
+        if let Ok(cands) = fetch_spotify(
+            &probe,
+            &config.spotify_client_id,
+            &config.spotify_client_secret,
+            spotify_state,
+        ) {
             all_candidates.extend(cands);
         }
     }
@@ -1398,6 +1939,18 @@ fn process_single(
                     if let Ok(Some(l)) = fetch_neteyase(&track.artists.join(", "), &track.title) {
                         result = Some(l);
                         break;
+                    }
+                }
+                "genius" => {
+                    if let Some(token) = genius_token {
+                        if let Ok(Some(l)) = fetch_genius(
+                            &track.artists.join(", "),
+                            &track.title,
+                            Some(token),
+                        ) {
+                            result = Some(l);
+                            break;
+                        }
                     }
                 }
                 _ => {}
@@ -1569,6 +2122,7 @@ fn cmd_config(args: &[String]) -> Result<(), String> {
     println!("confidence_threshold = {}", config.confidence_threshold);
     println!("spotify_client_id = \"{}\"", config.spotify_client_id);
     println!("spotify_client_secret = \"{}\"", config.spotify_client_secret);
+    println!("genius_token = \"{}\"", if config.genius_token.is_empty() { "(not set)" } else { "(set)" });
     Ok(())
 }
 
