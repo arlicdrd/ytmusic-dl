@@ -102,6 +102,11 @@ jobs:
           curl -sSL https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -o appimagetool.AppImage
           chmod +x appimagetool.AppImage
 
+      - name: Install FUSE (required by appimagetool)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfuse2
+
       - name: Build AppDir
         run: |
           APPDIR=ytmusic-dl.AppDir
